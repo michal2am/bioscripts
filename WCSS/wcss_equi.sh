@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH -J equi
+#SBATCH -J equi_AQP4POPC100
 #SBATCH -t 24:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=4                 # one MPI rank per system
@@ -51,7 +51,8 @@ for cnt in {1..6}; do
     $LAUNCH $GMX mdrun -multidir "${SYSTEMS[@]}" \
         -deffnm $istep \
         -cpi \
-        -nb gpu -pme gpu -bonded gpu -update gpu \
+        -nb gpu -pme gpu -bonded gpu \
+        -update auto \
         -ntomp $OMP_NUM_THREADS \
         -pin on \
         -maxh $maxh

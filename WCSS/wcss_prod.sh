@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH -J prod
+#SBATCH -J prod_AQP4POPC100
 #SBATCH -t 24:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=4                 # one MPI rank per system

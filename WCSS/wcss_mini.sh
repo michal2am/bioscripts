@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH -J mini_test
+#SBATCH -J mini_AQP4POPC100
 #SBATCH -t 02:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=4                 # one MPI rank per system
@@ -28,7 +28,7 @@ done
 $LAUNCH $GMX mdrun -multidir "${SYSTEMS[@]}" \
     -deffnm $mini \
     -ntomp $OMP_NUM_THREADS \
-    -pin on
+    -pin auto
 
 for s in "${SYSTEMS[@]}"; do
     [[ -f $s/$mini.gro ]] || { echo "ERROR: minimization not finished in $s"; exit 1; }
