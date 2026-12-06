@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepare GROMACS run directories from CHARMM-GUI archives named *_sysN.tgz
-# Usage: run in the directory containing the archives:  bash setup_charmm_systems.sh
+# Run in the directory containing the archives
 set -euo pipefail
 shopt -s nullglob dotglob
 
