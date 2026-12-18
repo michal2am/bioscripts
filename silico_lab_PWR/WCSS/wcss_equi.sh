@@ -1,34 +1,40 @@
 #!/bin/bash -l
-#SBATCH -J equi_AQP4POPC100
+#SBATCH -J equi
 #SBATCH -t 24:00:00
 #SBATCH --nodes=1
-#SBATCH --ntasks=4                 # one MPI rank per system
-#SBATCH --cpus-per-task=16
-#SBATCH --gres=gpu:hopper:4          # 1 = all 4 share a GPU; 4 = one GPU each (GROMACS assigns automatically)
+#SBATCH --ntasks=4
+#SBATCH --cpus-per-task=8          # 16 cores per GPU / 2 systems per GPU
 #SBATCH --mem=64G
-#SBATCH --partition=lem-gpu
+#SBATCH --gres=gpu:hopper:2,storage:local:100G
 #SBATCH -o %x-%j.out
 
 cd "$SLURM_SUBMIT_DIR" || exit 1
 source ./wcss_env.sh
 nvidia-smi
 
-WALL_H=24          # keep in sync with -t above
-MARGIN_H=0.25      # time left for writing checkpoints/outputs
+WALL_H=24          # keep in sync with -t
+MARGIN_H=0.5       # time reserved for checkpoint + copy back to PD
 
 mini=step6.0_minimization
 equi=step6.%d_equilibration
 
-all_done() { local s; for s in "${SYSTEMS[@]}"; do [[ -f $s/$1.gro ]] || return 1; done; }
+stage_in                       # equilibration files are small: copy everything
+cd "$WORK" || exit 1
 
 for cnt in {1..6}; do
     istep=$(printf $equi $cnt)
     if (( cnt == 1 )); then pstep=$mini; else pstep=$(printf $equi $((cnt-1))); fi
 
-    if all_done $istep; then echo "--- $istep already done ---"; continue; fi
-    all_done $pstep || { echo "ERROR: $pstep.gro missing in some system"; exit 1; }
+    if all_step_done $istep; then echo "--- $istep already done ---"; continue; fi
 
-    # Exact continuation from previous step's checkpoint (minimization has no .cpt)
+    for s in "${SYSTEMS[@]}"; do
+        if (( cnt == 1 )); then
+            [[ -f $s/$pstep.gro ]] || { echo "ERROR: $s/$pstep.gro missing"; exit 1; }
+        else
+            step_done $s $pstep || { echo "ERROR: $pstep not finished in $s"; exit 1; }
+        fi
+    done
+
     tflag=""
     (( cnt > 1 )) && tflag="-t $pstep.cpt"
 
@@ -43,21 +49,22 @@ for cnt in {1..6}; do
                                  -maxwarn $MAXWARN ) || { echo "ERROR: grompp $istep failed in $s"; exit 1; }
     done
 
-    # -maxh counts from mdrun start, so give each step only the time left in this job
     maxh=$(awk -v w=$WALL_H -v m=$MARGIN_H -v e=$SECONDS 'BEGIN{printf "%.2f", w-m-e/3600}')
     awk -v h=$maxh 'BEGIN{exit !(h>0.1)}' || { echo "Out of wall time before $istep - resubmit"; exit 1; }
 
     echo "--- Running $istep (maxh $maxh) ---"
+    start_sync
     $LAUNCH $GMX mdrun -multidir "${SYSTEMS[@]}" \
         -deffnm $istep \
         -cpi \
-        -nb gpu -pme gpu -bonded gpu \
-        -update auto \
+        -nb gpu -pme gpu -bonded gpu -update gpu \
         -ntomp $OMP_NUM_THREADS \
         -pin on \
         -maxh $maxh
+    stop_sync
+    stage_out
 
-    all_done $istep || { echo "$istep not finished (maxh or crash) - resubmit this script, it continues from .cpt"; exit 1; }
+    all_step_done $istep || { echo "$istep not finished (maxh or crash) - resubmit, it continues from .cpt"; exit 1; }
 done
 
 echo "Equilibration done for all systems."
