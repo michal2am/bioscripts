@@ -6,6 +6,7 @@
 #SBATCH --cpus-per-task=8          # 16 cores per GPU / 2 systems per GPU
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:hopper:2,storage:local:100G
+#SBATCH --partition=lem-gpu
 #SBATCH -o %x-%j.out
 
 cd "$SLURM_SUBMIT_DIR" || exit 1

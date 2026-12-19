@@ -6,6 +6,7 @@
 #SBATCH --cpus-per-task=8          # 16 cores per GPU / 2 systems per GPU
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:hopper:2,storage:local:200G
+#SBATCH --partition=lem-gpu
 #SBATCH -o %x-%j.out
 #
 # Same script for first run and every restart. Chain:
