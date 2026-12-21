@@ -1,0 +1,8 @@
+MDAnalysis>=2.7
+pyedr>=0.7
+scipy>=1.11
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.8
+plotly>=5.20
+Pillow>=10.0
