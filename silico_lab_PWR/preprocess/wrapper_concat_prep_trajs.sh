@@ -3,11 +3,11 @@ set -euo pipefail
 
 # Place in the same directory as concat_trajs.sh and prep_trajs.sh.
 # Usage:
-#   run_preprocess_batch.sh [options] <dir1> [dir2 ...]
+#   wrapper_concat_prep_trajs.sh [options] <dir1> [dir2 ...]
 #
 # Options:
 #   -e <max_ns>     Max cumulative time in ns for concat_trajs.sh (optional, e.g. 500)
-#   -s <tpr>        TPR filename inside each dir (default: step7_production.tpr, fallback: step6.0_minimization.tpr)
+#   -s <tpr>        TPR filename inside each dir (default: newest existing step7/step6 .tpr)
 #   -n <ndx|none>   Index file inside each dir, or 'none' for GROMACS defaults (default: index.ndx)
 #   -c <center_grp> Centering group (default: SOLU with index.ndx, Protein with 'none')
 #   -o <out_grp>    Output group (default: SYSTEM with index.ndx, System with 'none')
@@ -20,7 +20,7 @@ CONCAT_SH="$SCRIPT_DIR/concat_trajs.sh"
 PREP_SH="$SCRIPT_DIR/prep_trajs.sh"
 
 usage() {
-    sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 1
 }
 
@@ -108,13 +108,27 @@ process_dir() {
         cd "$abs_dir"
         if [[ -n "$tpr_arg" ]]; then
             tpr_file=$tpr_arg
-        elif [[ -f "step7_production.tpr" ]]; then
-            tpr_file="step7_production.tpr"
-        elif [[ -f "step6.0_minimization.tpr" ]]; then
-            tpr_file="step6.0_minimization.tpr"
         else
-            echo "Error: no TPR found (tried step7_production.tpr and step6.0_minimization.tpr)" >&2
-            exit 1
+            tpr_file=""
+            for cand in \
+                step7_production.tpr \
+                step6.6_equilibration.tpr \
+                step6.5_equilibration.tpr \
+                step6.4_equilibration.tpr \
+                step6.3_equilibration.tpr \
+                step6.2_equilibration.tpr \
+                step6.1_equilibration.tpr \
+                step6.0_minimization.tpr
+            do
+                if [[ -f "$cand" ]]; then
+                    tpr_file=$cand
+                    break
+                fi
+            done
+            if [[ -z "$tpr_file" ]]; then
+                echo "Error: no step7/step6 .tpr found in $abs_dir" >&2
+                exit 1
+            fi
         fi
 
         if [[ ! -f "$tpr_file" ]]; then
