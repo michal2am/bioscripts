@@ -2,6 +2,8 @@
 
 Modular Python pipeline for **universal quality control (Tier 1 + Tier 2)** of multi-replica GROMACS membrane-protein MD simulations (`sys1..sysN`, equilibration + production) using **MDAnalysis**, **pyedr**, **SciPy**, **Matplotlib** (300-DPI `.jpg`), and **Plotly** (interactive `.html`).
 
+For compact descriptions and equations of every metric, see [METRICS.md](METRICS.md).
+
 ## Registered QC Metrics (Tier 1 & Tier 2)
 
 ### Tier 1 — Universal Core QC (`--metrics tier1`)
