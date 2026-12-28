@@ -135,6 +135,8 @@ class AnalysisConfig:
     plotly_cdn: bool = False
     skip_plots: bool = False
     skip_qc_report: bool = False
+    report_only: bool = False
+    fresh_report: bool = False
 
     # Metric-specific options (populated from metric CLI hooks)
     metric_options: dict[str, Any] = field(default_factory=dict)

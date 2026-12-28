@@ -52,7 +52,7 @@ from md_analysis.metrics import (
 )
 from md_analysis.metrics.base import MetricResult
 from md_analysis.qc import STATUS_ORDER
-from md_analysis.reporting import generate_qc_report
+from md_analysis.reporting import discover_existing_metrics, generate_qc_report
 
 logger = logging.getLogger("md_analysis")
 
@@ -231,6 +231,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip generating the aggregated Pass/Warn/Fail qc_report/ dashboard.",
     )
+    plot_group.add_argument(
+        "--report-only",
+        action="store_true",
+        help=(
+            "Skip metric computation and rebuild qc_report/ from all metric results "
+            "already present in the output directory (no trajectories required)."
+        ),
+    )
+    plot_group.add_argument(
+        "--fresh-report",
+        action="store_true",
+        help=(
+            "Generate qc_report/ strictly from the metrics calculated in this run "
+            "instead of merging with previously saved metrics in the output directory."
+        ),
+    )
 
     log_group = parser.add_argument_group("Logging")
     log_group.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging.")
@@ -280,32 +296,38 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[AnalysisConfig, arg
                 print(f"  - {name:14s} [{tag} | {mode:10s}] : {cls.description}")
         raise SystemExit(0)
 
+    if args.report_only and args.skip_qc_report:
+        parser.error("--report-only cannot be combined with --skip-qc-report.")
+    if args.report_only and args.fresh_report:
+        parser.error("--report-only cannot be combined with --fresh-report.")
+
     root_dir, output_dir = resolve_workspace_paths(
         root_dir=args.root,
         output_dir=args.outdir,
         sys_prefix=args.sys_prefix,
     )
 
-    system_presets = set(list_system_presets())
     selected_metrics: list[str] = []
-    for token in args.metrics:
-        low = token.lower()
-        if low == "all":
-            expanded = list_universal_metrics()
-        elif low == "tier1":
-            expanded = list_metrics_by_tier(1)
-        elif low == "tier2":
-            expanded = list_metrics_by_tier(2)
-        elif low in system_presets:
-            expanded = list_metrics_by_system(low)
-        else:
-            expanded = [low]
-        for m_name in expanded:
-            if m_name not in selected_metrics:
-                selected_metrics.append(m_name)
-    # Validate metric names early before loading trajectories
-    for m_name in selected_metrics:
-        get_metric_class(m_name)
+    if not args.report_only:
+        system_presets = set(list_system_presets())
+        for token in args.metrics:
+            low = token.lower()
+            if low == "all":
+                expanded = list_universal_metrics()
+            elif low == "tier1":
+                expanded = list_metrics_by_tier(1)
+            elif low == "tier2":
+                expanded = list_metrics_by_tier(2)
+            elif low in system_presets:
+                expanded = list_metrics_by_system(low)
+            else:
+                expanded = [low]
+            for m_name in expanded:
+                if m_name not in selected_metrics:
+                    selected_metrics.append(m_name)
+        # Validate metric names early before loading trajectories
+        for m_name in selected_metrics:
+            get_metric_class(m_name)
 
     core_keys = {
         "root",
@@ -335,6 +357,8 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[AnalysisConfig, arg
         "plotly_cdn",
         "skip_plots",
         "skip_qc_report",
+        "report_only",
+        "fresh_report",
         "verbose",
         "quiet",
     }
@@ -367,6 +391,8 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[AnalysisConfig, arg
         plotly_cdn=args.plotly_cdn,
         skip_plots=args.skip_plots,
         skip_qc_report=args.skip_qc_report,
+        report_only=args.report_only,
+        fresh_report=args.fresh_report,
         metric_options=metric_options,
     )
     return config, args
@@ -377,6 +403,37 @@ def run_pipeline(config: AnalysisConfig) -> dict[str, list[Path]]:
     logger.info("Root directory   : %s", config.root_dir)
     logger.info("Output directory : %s", config.output_dir)
     logger.info("System name      : %s", config.system_name)
+
+    if config.report_only:
+        existing = discover_existing_metrics(config.output_dir)
+        if not existing:
+            raise FileNotFoundError(
+                f"No existing metric results (*_metadata.json) found in {config.output_dir}. "
+                "Run at least one metric before using --report-only."
+            )
+        logger.info(
+            "Report-only mode : aggregating %d metric(s) from %s (%s)",
+            len(existing),
+            config.output_dir,
+            ", ".join(sorted(existing)),
+        )
+        overall, checks, report_files = generate_qc_report(
+            config=config,
+            contexts=[],
+            metric_results={},
+            metric_files={},
+            merge_existing=True,
+        )
+        outputs = {"qc_report": report_files}
+        if not logger.isEnabledFor(logging.WARNING + 1):
+            print(f"\n=== MD QC VERDICT: {overall} ===")
+            for c in sorted(checks, key=lambda x: (-STATUS_ORDER.get(x.status, 0), x.metric, x.check, x.replica)):
+                print(f"  [{c.status:4s}] {c.metric:12s} | {c.check:24s} | {c.replica:6s} | {c.value}")
+        print("\nGenerated files:")
+        for p in report_files:
+            print(f"  [qc_report] {p}")
+        return outputs
+
     logger.info("Metrics          : %s", ", ".join(config.metrics))
     if config.burn_in_ns > 0.0:
         logger.info("Burn-in cutoff   : %g ns", config.burn_in_ns)
@@ -457,7 +514,7 @@ def run_pipeline(config: AnalysisConfig) -> dict[str, list[Path]]:
         )
         outputs["qc_report"] = report_files
         if not logger.isEnabledFor(logging.WARNING + 1):
-            print(f"\n=== UNIVERSAL MD QC VERDICT: {overall} ===")
+            print(f"\n=== MD QC VERDICT: {overall} ===")
             for c in sorted(checks, key=lambda x: (-STATUS_ORDER.get(x.status, 0), x.metric, x.check, x.replica)):
                 print(f"  [{c.status:4s}] {c.metric:12s} | {c.check:24s} | {c.replica:6s} | {c.value}")
 

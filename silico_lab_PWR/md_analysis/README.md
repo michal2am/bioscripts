@@ -32,8 +32,8 @@ For compact descriptions and equations of every metric, see [METRICS.md](METRICS
 |---|---|---|---|
 | `aqp4_pore` | `--metrics aqp4` *(AQP4-specific)* | centered `.xtc` | Pure-Python HOLE-equivalent pore radius profiles $R(z)$ across all 4 monomeric water channels (plus optional `--pore-include-central` 4-fold plug), ar/R (`F77/H201/A210/R216`), NPA (`N97/N213`, $z=0$), and cytoplasmic pH-gate (`H95/I174`) bottlenecks, single-file pore hydration profiles, pore-lining residue occupancies, and homotetramer pore symmetry QC (optional `--pore-backend hole` for external HOLE binary) |
 
-### Executive Dashboard (Automatic)
-- `qc_report` — aggregates every metric's Pass/Warn/Fail checks into `qc_report/qc_report.html`, `qc_report.md`, `qc_checks.csv`, and `qc_report.json`.
+### Executive Dashboard (Automatic & Incremental)
+- `qc_report` — aggregates every metric present in `analysis/` (both universal Tier 1/2 and system-specific metrics such as `aqp4_pore`) into `qc_report/qc_report.html`, `qc_report.md`, `qc_checks.csv`, and `qc_report.json`. Re-running a subset of metrics (e.g., `--metrics aqp4_pore` or `--metrics rmsd`) **preserves all other metrics already saved in `analysis/`** and overwrites only the recalculated metric(s). Use `--report-only` to rebuild `qc_report/` immediately from existing folders without loading trajectories, or `--fresh-report` to include only metrics from the current invocation.
 
 ## Expected Directory Layout & Naming Convention
 
@@ -90,9 +90,12 @@ uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics t
 # 4. Run ALL universal Tier 1 + Tier 2 QC metrics together (default --metrics all):
 uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --burn-in-ns 100 --target-temp 310
 
-# 5. Run AQP4-specific water-channel pore profile analysis (or combine with universal QC):
+# 5. Run AQP4-specific water-channel pore profile analysis (automatically merges into existing qc_report/)
 uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics aqp4_pore --burn-in-ns 100 --pore-stride 10
 uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics all aqp4 --burn-in-ns 100 --target-temp 310
+
+# 6. Rebuild qc_report/ from all metric folders already present in analysis/ (fast, no trajectories needed):
+uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --report-only
 ```
 
 ### Existing conda / virtualenv

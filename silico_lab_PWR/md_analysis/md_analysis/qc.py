@@ -190,6 +190,23 @@ def build_time_axis_qc_checks(
             if hasattr(payload, "columns") and "time" in payload.columns and len(payload) > 0:
                 traj_times_by_rep[rep_name] = payload["time"]
 
+    # Fallback for metrics whose per-replica payload is a dict of DataFrames (e.g., aqp4_pore)
+    if len(traj_times_by_rep) < len(contexts):
+        for m_name, res in metric_results.items():
+            if m_name == "edr_audit":
+                continue
+            for rep_name, payload in res.per_replica.items():
+                if rep_name in traj_times_by_rep or not isinstance(payload, dict):
+                    continue
+                for sub_key in ("bottleneck_wide", "timeseries"):
+                    sub_df = payload.get(sub_key)
+                    if hasattr(sub_df, "columns") and "time" in sub_df.columns and len(sub_df) > 0:
+                        t_series = sub_df["time"]
+                        if sub_key == "timeseries":
+                            t_series = t_series.drop_duplicates()
+                        traj_times_by_rep[rep_name] = t_series
+                        break
+
     if not traj_times_by_rep:
         return checks
 

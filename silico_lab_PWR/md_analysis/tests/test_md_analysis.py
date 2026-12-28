@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import shutil
 import sys
 import tempfile
 import unittest
@@ -312,6 +313,198 @@ class TestLogParserAndQCReporting(unittest.TestCase):
             self.assertEqual(payload["overall_status"], "WARN")
             self.assertEqual(payload["replica_verdicts"]["sys1"], "PASS")
             self.assertEqual(payload["replica_verdicts"]["sys2"], "WARN")
+
+    def test_qc_report_incremental_merge_overwrite_and_report_only(self) -> None:
+        """Re-running a metric merges with existing analysis/ metrics and overwrites only itself."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp) / "8V8S_MERGE_TEST"
+            out = top / "analysis"
+            out.mkdir(parents=True)
+
+            def _write_disk_metric(
+                folder: str,
+                meta_name: str,
+                metric_key: str,
+                checks: list[QCCheck],
+                plots: list[str],
+                burn_in_ns: float = 300.0,
+                system_specific: str | None = None,
+            ) -> list[Path]:
+                mdir = out / folder
+                mdir.mkdir(parents=True, exist_ok=True)
+                meta = {
+                    "metric": metric_key,
+                    "system_name": "8V8S_MERGE_TEST",
+                    "generated_at": "2026-12-26T15:00:00+00:00",
+                    "time_unit": "ns",
+                    "length_unit": "A",
+                    "burn_in_ns": burn_in_ns,
+                    "replicas": [{"name": "sys1"}, {"name": "sys2"}],
+                    "qc_checks": [c.to_dict() for c in checks],
+                }
+                if system_specific:
+                    meta["system_specific"] = system_specific
+                (mdir / meta_name).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                plot_paths: list[Path] = []
+                for pname in plots:
+                    p = mdir / pname
+                    p.write_text("dummy", encoding="utf-8")
+                    plot_paths.append(p)
+                return plot_paths
+
+            # Simulate prior universal run (edr_audit + rmsd) already saved in analysis/
+            _write_disk_metric(
+                "edr_audit",
+                "edr_metadata.json",
+                "edr_audit",
+                [
+                    QCCheck("edr_audit", "log_fatal_errors", "sys1", "PASS", "0", "0"),
+                    QCCheck("edr_audit", "log_fatal_errors", "sys2", "PASS", "0", "0"),
+                ],
+                ["edr_prod_multipanel.jpg", "edr_prod_interactive.html"],
+            )
+            _write_disk_metric(
+                "rmsd",
+                "rmsd_metadata.json",
+                "rmsd",
+                [
+                    QCCheck("rmsd", "rmsd_stability", "sys1", "PASS", "1.5 Å", "<= 3.0 Å"),
+                    QCCheck("rmsd", "rmsd_stability", "sys2", "WARN", "3.4 Å", "<= 3.0 Å"),
+                ],
+                ["rmsd_multipanel.jpg", "rmsd_interactive.html"],
+            )
+            # Seed a prior trajectory check in qc_report.json
+            (out / "qc_report").mkdir(parents=True, exist_ok=True)
+            (out / "qc_report" / "qc_report.json").write_text(
+                json.dumps(
+                    {
+                        "checks": [
+                            QCCheck(
+                                "trajectory",
+                                "trajectory_time_axis",
+                                "sys1",
+                                "PASS",
+                                "monotonic [0, 500] ns",
+                                "strictly increasing ts.time",
+                            ).to_dict()
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. Run ONLY aqp4_pore: report must keep edr_audit, rmsd, and trajectory checks + add aqp4_pore
+            aqp_checks = [
+                QCCheck("aqp4_pore", "aqp4_arR_radius", "sys1", "PASS", "0.86 Å", "0.70–1.85 Å"),
+                QCCheck("aqp4_pore", "aqp4_arR_radius", "sys2", "PASS", "0.83 Å", "0.70–1.85 Å"),
+            ]
+            aqp_plots = _write_disk_metric(
+                "aqp4_pore",
+                "aqp4_pore_metadata.json",
+                "aqp4_pore",
+                aqp_checks,
+                ["aqp4_pore_profile_multipanel.jpg", "aqp4_pore_profile_interactive.html"],
+                system_specific="AQP4",
+            )
+            cfg = AnalysisConfig(
+                root_dir=top, output_dir=out, system_name="8V8S_MERGE_TEST", burn_in_ns=300.0
+            )
+            ctx1 = ReplicaContext(replica=ReplicaInput(name="sys1", directory=top / "sys1"))
+            ctx2 = ReplicaContext(replica=ReplicaInput(name="sys2", directory=top / "sys2"))
+            aqp_res = MetricResult(
+                metric_name="aqp4_pore",
+                per_replica={},
+                average=None,
+                summary=None,
+                metadata={
+                    "metric": "aqp4_pore",
+                    "burn_in_ns": 300.0,
+                    "generated_at": "2026-12-28T03:38:00+00:00",
+                    "system_specific": "AQP4",
+                },
+                qc_checks=aqp_checks,
+            )
+            overall, checks, _ = generate_qc_report(
+                config=cfg,
+                contexts=[ctx1, ctx2],
+                metric_results={"aqp4_pore": aqp_res},
+                metric_files={"aqp4_pore": aqp_plots},
+            )
+            self.assertEqual(overall, "WARN")  # inherited from rmsd sys2 WARN
+            payload = json.loads((out / "qc_report" / "qc_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["metrics_included"], ["edr_audit", "rmsd", "aqp4_pore"])
+            self.assertEqual(payload["metrics_updated_this_run"], ["aqp4_pore"])
+            self.assertIn("trajectory", payload["metric_verdicts"])
+            self.assertEqual(payload["metric_verdicts"]["edr_audit"], "PASS")
+            self.assertEqual(payload["metric_verdicts"]["rmsd"], "WARN")
+            self.assertEqual(payload["metric_verdicts"]["aqp4_pore"], "PASS")
+            html_text = (out / "qc_report" / "qc_report.html").read_text(encoding="utf-8")
+            self.assertIn("edr_prod_interactive.html", html_text)
+            self.assertIn("rmsd_interactive.html", html_text)
+            self.assertIn("aqp4_pore_profile_interactive.html", html_text)
+            self.assertIn("AQP4-specific", html_text)
+            self.assertIn("Universal QC Metrics", html_text)
+            self.assertIn("System-Specific Metrics", html_text)
+
+            # 2. Recalculate rmsd (now PASS): old rmsd checks must be replaced, not duplicated
+            rmsd_new_checks = [
+                QCCheck("rmsd", "rmsd_stability", "sys1", "PASS", "1.4 Å", "<= 3.0 Å"),
+                QCCheck("rmsd", "rmsd_stability", "sys2", "PASS", "1.9 Å", "<= 3.0 Å"),
+            ]
+            rmsd_plots = _write_disk_metric(
+                "rmsd",
+                "rmsd_metadata.json",
+                "rmsd",
+                rmsd_new_checks,
+                ["rmsd_multipanel.jpg", "rmsd_interactive.html"],
+            )
+            rmsd_res = MetricResult(
+                metric_name="rmsd",
+                per_replica={},
+                average=None,
+                summary=None,
+                metadata={"metric": "rmsd", "burn_in_ns": 300.0},
+                qc_checks=rmsd_new_checks,
+            )
+            overall2, checks2, _ = generate_qc_report(
+                config=cfg,
+                contexts=[ctx1, ctx2],
+                metric_results={"rmsd": rmsd_res},
+                metric_files={"rmsd": rmsd_plots},
+            )
+            self.assertEqual(overall2, "PASS")
+            rmsd_checks_in_report = [c for c in checks2 if c.metric == "rmsd"]
+            self.assertEqual(len(rmsd_checks_in_report), 2)
+            self.assertEqual(
+                {c.metric for c in checks2},
+                {"trajectory", "edr_audit", "rmsd", "aqp4_pore"},
+            )
+
+            # 3. Delete edr_audit folder and run --report-only via CLI/pipeline (no sys* dirs needed!)
+            shutil.rmtree(out / "edr_audit")
+            cfg_ro, _ = run_analysis.parse_config(["--outdir", str(out), "--report-only"])
+            self.assertTrue(cfg_ro.report_only)
+            ro_outputs = run_analysis.run_pipeline(cfg_ro)
+            self.assertIn("qc_report", ro_outputs)
+            payload_ro = json.loads((out / "qc_report" / "qc_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload_ro["metrics_included"], ["rmsd", "aqp4_pore"])
+            self.assertEqual(payload_ro["replica_verdicts"], {"sys1": "PASS", "sys2": "PASS"})
+            md_ro = (out / "qc_report" / "qc_report.md").read_text(encoding="utf-8")
+            self.assertIn("300 ns", md_ro)
+            self.assertNotIn("edr_audit", md_ro)
+
+            # 4. --fresh-report ignores other metric folders on disk
+            cfg_fresh, _ = run_analysis.parse_config(
+                ["--root", str(top), "--metrics", "aqp4_pore", "--fresh-report"]
+            )
+            self.assertTrue(cfg_fresh.fresh_report)
+            _, checks_fresh, _ = generate_qc_report(
+                config=cfg_fresh,
+                contexts=[ctx1, ctx2],
+                metric_results={"aqp4_pore": aqp_res},
+                metric_files={"aqp4_pore": aqp_plots},
+            )
+            self.assertEqual({c.metric for c in checks_fresh}, {"aqp4_pore"})
 
 
 class TestChainLabelingAndDetection(unittest.TestCase):
