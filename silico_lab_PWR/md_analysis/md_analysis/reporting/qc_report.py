@@ -13,6 +13,7 @@ from typing import Any
 
 from ..config import AnalysisConfig, ReplicaContext
 from ..io import save_json
+from ..metrics import get_metric_class
 from ..metrics.base import MetricResult
 from ..qc import QCCheck, STATUS_ORDER, build_time_axis_qc_checks, worst_status
 
@@ -31,6 +32,16 @@ _STATUS_BADGE_CSS: dict[str, tuple[str, str, str]] = {
     "FAIL": ("#991B1B", "#FEE2E2", "#EF4444"),
     "INFO": ("#374151", "#F3F4F6", "#9CA3AF"),
 }
+
+
+def _metric_scope_tag(metric_name: str) -> str:
+    """Return e.g. 'AQP4-specific' for system-specific metrics, else empty string."""
+    try:
+        cls = get_metric_class(metric_name)
+    except KeyError:
+        return ""
+    sys_spec = getattr(cls, "system_specific", None)
+    return f"{sys_spec}-specific" if sys_spec else ""
 
 
 def _status_badge_html(status: str) -> str:
@@ -76,7 +87,9 @@ def _render_markdown(
         ]
     )
     for m_name, verdict in metric_verdicts.items():
-        lines.append(f"| `{m_name}` | **{verdict}** |")
+        scope = _metric_scope_tag(m_name)
+        scope_note = f" *({scope})*" if scope else ""
+        lines.append(f"| `{m_name}`{scope_note} | **{verdict}** |")
 
     lines.extend(
         [
@@ -141,8 +154,16 @@ def _render_html(
                 )
         if visual_links:
             m_verdict = metric_verdicts.get(m_name, "INFO")
+            scope = _metric_scope_tag(m_name)
+            scope_html = (
+                f" <span style='display:inline-block;padding:1px 7px;border-radius:999px;"
+                f"font-size:11px;font-weight:600;color:#4338CA;background:#EEF2FF;"
+                f"border:1px solid #C7D2FE;'>{html.escape(scope)}</span>"
+                if scope
+                else ""
+            )
             plot_links_html.append(
-                f"<div class='metric-row'><strong>{html.escape(m_name)}</strong> "
+                f"<div class='metric-row'><strong>{html.escape(m_name)}</strong>{scope_html} "
                 f"{_status_badge_html(m_verdict)}<div class='links'>{''.join(visual_links)}</div></div>"
             )
 

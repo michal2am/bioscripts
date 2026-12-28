@@ -39,6 +39,7 @@ class BaseMetric(ABC):
     name: str = ""
     description: str = ""
     tier: int = 1
+    system_specific: str | None = None
     requires_trajectory: bool = True
 
     def __init__(self, config: AnalysisConfig) -> None:
