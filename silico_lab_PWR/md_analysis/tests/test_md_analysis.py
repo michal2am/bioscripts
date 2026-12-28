@@ -24,7 +24,15 @@ from md_analysis.discovery import (
     resolve_workspace_paths,
 )
 from md_analysis.io import clean_segment_labels, detect_protein_chains, split_residues_into_chains
-from md_analysis.metrics import BaseMetric, get_metric_class, list_metrics, register_metric
+from md_analysis.metrics import (
+    BaseMetric,
+    get_metric_class,
+    list_metrics,
+    list_metrics_by_system,
+    list_system_presets,
+    list_universal_metrics,
+    register_metric,
+)
 from md_analysis.metrics.base import MetricResult
 from md_analysis.metrics.edr_audit import parse_gromacs_log
 from md_analysis.plotting.layout import compute_multipanel_layout
@@ -460,6 +468,27 @@ class TestCLIAndExtensibility(unittest.TestCase):
         register_metric(DummyMetric)
         self.assertIn("_test_dummy_metric", list_metrics())
         self.assertIs(get_metric_class("_test_dummy_metric"), DummyMetric)
+
+    def test_system_specific_aqp4_metric_scoping_and_presets(self) -> None:
+        cls = get_metric_class("aqp4_pore")
+        self.assertEqual(cls.system_specific, "AQP4")
+        self.assertIn("aqp4_pore", list_metrics(include_system_specific=True))
+        self.assertNotIn("aqp4_pore", list_universal_metrics())
+        self.assertEqual(list_metrics_by_system("aqp4"), ["aqp4_pore"])
+        self.assertIn("aqp4", list_system_presets())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp) / "KIR41_TEST"
+            (top / "sys1").mkdir(parents=True)
+            cfg_all, _ = run_analysis.parse_config(["--root", str(top), "--metrics", "all"])
+            self.assertNotIn("aqp4_pore", cfg_all.metrics)
+
+            cfg_aqp4, _ = run_analysis.parse_config(["--root", str(top), "--metrics", "aqp4"])
+            self.assertEqual(cfg_aqp4.metrics, ["aqp4_pore"])
+
+            cfg_combo, _ = run_analysis.parse_config(["--root", str(top), "--metrics", "tier1", "aqp4"])
+            self.assertIn("rmsd", cfg_combo.metrics)
+            self.assertIn("aqp4_pore", cfg_combo.metrics)
 
 
 def _build_ideal_alpha_helix_backbone(n_res: int, center_xy: tuple[float, float], z_start: float):
@@ -1274,6 +1303,256 @@ class TestEndToEndIntegration(unittest.TestCase):
         self.assertAlmostEqual(float(m_cg[1]), 72.06, places=4)
         self.assertAlmostEqual(float(m_cg[2]), 0.0, places=4)
         self.assertAlmostEqual(float(m_cg[3]), 0.0, places=4)
+
+    def test_aqp4_pore_analytical_cylinder_and_end_to_end_pipeline(self) -> None:
+        """Validate built-in HOLE-equivalent pore solver accuracy and full AQP4 tetramer workflow."""
+        import MDAnalysis as mda
+        import numpy as np
+        from scipy.spatial import cKDTree
+        from md_analysis.metrics.aqp4_pore import trace_pore_builtin
+
+        # 1. Analytical validation: cylinder R_wall=3.85 Å (C vdW=1.85 -> exact pore R=2.00 Å)
+        #    with an ar/R bottleneck ring at z=+7.5 Å of R_ring=2.90 Å (exact clearance R=1.05 Å)
+        z_rings = np.arange(-16.0, 16.5, 1.0)
+        angles = np.linspace(0.0, 2.0 * np.pi, 18, endpoint=False)
+        pts = []
+        for zv in z_rings:
+            rad_ring = 2.90 if abs(zv - 7.5) < 0.6 else 3.85
+            for ang in angles:
+                pts.append([25.0 + rad_ring * math.cos(ang), 30.0 + rad_ring * math.sin(ang), 50.0 + zv])
+        # Also place an off-axis ring at z=+7.5 specifically (since z_rings are integers)
+        for ang in angles:
+            pts.append([25.0 + 2.90 * math.cos(ang), 30.0 + 2.90 * math.sin(ang), 57.5])
+        coords = np.asarray(pts, dtype=np.float64)
+        radii = np.full(len(coords), 1.85, dtype=np.float64)
+        z_rel = np.arange(-14.0, 14.5, 0.5)
+        r_prof, xy_prof, _ = trace_pore_builtin(
+            tree=cKDTree(coords),
+            coords=coords,
+            radii=radii,
+            seed_xy=np.array([25.4, 29.7]),
+            z_rel_grid=z_rel,
+            z_mid_abs=50.0,
+            z_sign=1.0,
+            end_radius=5.0,
+        )
+        i_mid = int(np.argmin(np.abs(z_rel - 0.0)))
+        i_arr = int(np.argmin(np.abs(z_rel - 7.5)))
+        self.assertAlmostEqual(float(r_prof[i_mid]), 2.00, delta=0.06)
+        self.assertAlmostEqual(float(r_prof[i_arr]), 1.05, delta=0.06)
+        self.assertAlmostEqual(float(xy_prof[i_mid, 0]), 25.0, delta=0.10)
+        self.assertAlmostEqual(float(xy_prof[i_mid, 1]), 30.0, delta=0.10)
+
+        # 2. End-to-end synthetic 4-chain AQP4 tetramer + 1 non-AQP4 partner chain + 7 pore waters/chain
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp) / "8V8S_SYNTH"
+            box_xy, box_z = 110.0, 100.0
+            z_mid = 50.0
+            # 4 AQP4 monomer pore axes arranged symmetrically around (55, 55)
+            pore_centers = [(42.0, 42.0), (68.0, 42.0), (68.0, 68.0), (42.0, 68.0)]
+
+            # Construct minimal AQP4 monomer residues forming a cylindrical pore + canonical landmark resids
+            # Resids: 75(LEU), 77(PHE), 81(ILE), 94(GLY), 95(HSD), 97(ASN), 174(ILE), 178(CYS),
+            #         191(LEU), 195(PHE), 197(VAL), 201(HSD), 210(ALA), 213(ASN), 216(ARG)
+            # Plus filler rings spanning z in [-14..+14] so every slice is enclosed like a real barrel
+            landmark_defs = [
+                (75, "LEU", 4.0, 0.0, 3.8),
+                (77, "PHE", 7.0, 0.0, 2.95),
+                (81, "ILE", -1.5, 0.3, 3.65),
+                (94, "GLY", -8.0, 1.0, 3.55),
+                (95, "HSD", -7.0, 1.8, 3.55),
+                (97, "ASN", -0.5, 2.4, 3.65),
+                (174, "ILE", -7.0, 4.9, 3.55),
+                (178, "CYS", -12.0, 5.2, 4.10),
+                (191, "LEU", -4.0, 0.2, 3.80),
+                (195, "PHE", 0.5, 0.4, 3.80),
+                (197, "VAL", 2.0, 3.5, 3.65),
+                (201, "HSD", 7.5, 2.1, 2.95),
+                (210, "ALA", 8.0, 3.8, 2.95),
+                (213, "ASN", 0.5, 5.5, 3.65),
+                (216, "ARG", 7.5, 5.2, 2.95),
+            ]
+            # Add 60 cylindrical wall ALA residues covering z=-14..+14 around the monomer pore
+            # plus a 4-fold central-pore backing wall around (55, 55) like real H2/H5 packing
+            wall_defs = []
+            rid_wall = 300
+            for zv in np.arange(-14.0, 14.5, 2.0):
+                rr = 2.95 if 6.0 <= zv <= 9.0 else 3.65
+                for k in range(6):
+                    wall_defs.append((rid_wall, "ALA", float(zv), k * (2.0 * np.pi / 6.0), rr))
+                    rid_wall += 1
+
+            monomer_res_defs = landmark_defs + wall_defs
+            n_res_mon = len(monomer_res_defs)
+
+            all_coords = []
+            atom_names = []
+            resnames = []
+            resids = []
+            atom_resindex = []
+            residue_segindex = []
+            res_counter = 0
+
+            for seg_i, (cx, cy) in enumerate(pore_centers):
+                for rid, rname, dz, ang, rr in monomer_res_defs:
+                    # Central plug residues (75, 191, 195) placed around central axis (55, 55)
+                    if rid in (75, 191, 195):
+                        theta_c = seg_i * (np.pi / 2.0) + (0.2 if rid == 191 else 0.0)
+                        px = 55.0 + 2.65 * math.cos(theta_c)
+                        py = 55.0 + 2.65 * math.sin(theta_c)
+                    else:
+                        px = cx + rr * math.cos(ang)
+                        py = cy + rr * math.sin(ang)
+                    pz = z_mid + dz
+                    # CA + sidechain atom slightly outward so CA sits cleanly on cylinder
+                    all_coords.append([px, py, pz])
+                    all_coords.append([px + 0.5 * math.cos(ang), py + 0.5 * math.sin(ang), pz + 0.2])
+                    sc_name = "CZ" if rname == "ARG" else ("NE2" if rname == "HSD" else "CB")
+                    atom_names.extend(["CA", sc_name])
+                    resnames.append(rname)
+                    resids.append(rid)
+                    atom_resindex.extend([res_counter, res_counter])
+                    residue_segindex.append(seg_i)
+                    res_counter += 1
+                # Enclose the synthetic central 4-fold pore (r = 2.75 Å) along z=-10..+10
+                for zv_c in np.arange(-10.0, 10.5, 2.0):
+                    for sub_k in (0, 1):
+                        th = seg_i * (np.pi / 2.0) + sub_k * (np.pi / 4.0)
+                        all_coords.append([55.0 + 2.75 * math.cos(th), 55.0 + 2.75 * math.sin(th), z_mid + zv_c])
+                        atom_names.append("CA")
+                        resnames.append("LEU")
+                        resids.append(500 + int(zv_c + 20) * 2 + sub_k)
+                        atom_resindex.append(res_counter)
+                        residue_segindex.append(seg_i)
+                        res_counter += 1
+
+            # Add a non-AQP4 partner chain (e.g. Fab light chain, resids 1..5) to verify auto-skip
+            for fab_rid in range(1, 6):
+                all_coords.append([15.0 + fab_rid, 15.0, 82.0])
+                atom_names.append("CA")
+                resnames.append("GLY")
+                resids.append(fab_rid)
+                atom_resindex.append(res_counter)
+                residue_segindex.append(4)
+                res_counter += 1
+
+            # Place 7 single-file pore waters along each of the 4 AQP4 monomer pores
+            water_z_rel = [-7.2, -4.4, -1.7, 1.0, 3.7, 6.5, 9.3]
+            for cx, cy in pore_centers:
+                for wz in water_z_rel:
+                    all_coords.append([cx, cy, z_mid + wz])
+                    atom_names.append("OW")
+                    resnames.append("SOL")
+                    resids.append(res_counter + 1)
+                    atom_resindex.append(res_counter)
+                    residue_segindex.append(5)
+                    res_counter += 1
+
+            base_pos = np.asarray(all_coords, dtype=np.float32)
+            n_atoms = len(base_pos)
+            rng = np.random.default_rng(7)
+
+            for rep_i in (1, 2):
+                rep_dir = top / f"sys{rep_i}"
+                rep_dir.mkdir(parents=True)
+                u = mda.Universe.empty(
+                    n_atoms,
+                    n_residues=res_counter,
+                    n_segments=6,
+                    atom_resindex=np.asarray(atom_resindex, dtype=int),
+                    residue_segindex=np.asarray(residue_segindex, dtype=int),
+                    trajectory=True,
+                )
+                u.add_TopologyAttr("name", atom_names)
+                u.add_TopologyAttr("resname", resnames)
+                u.add_TopologyAttr("resid", resids)
+                u.add_TopologyAttr("segid", ["PROA", "PROB", "PROC", "PROD", "FABL", "SOLV"])
+                u.dimensions = np.array([box_xy, box_xy, box_z, 90.0, 90.0, 90.0], dtype=np.float32)
+                u.atoms.positions = base_pos.copy()
+                u.atoms.write(str(rep_dir / f"8V8S_SYNTH_center_sys{rep_i}.gro"))
+                with mda.Writer(str(rep_dir / f"8V8S_SYNTH_center_sys{rep_i}.xtc"), n_atoms) as writer:
+                    for f in range(5):
+                        pos = base_pos.copy()
+                        pos += rng.normal(0.0, 0.04, size=pos.shape).astype(np.float32)
+                        u.atoms.positions = pos
+                        u.trajectory.ts.time = f * 100.0
+                        writer.write(u.atoms)
+
+            cfg = AnalysisConfig(
+                root_dir=top,
+                output_dir=top / "analysis",
+                system_name="8V8S_SYNTH",
+                metrics=["aqp4_pore"],
+                burn_in_ns=0.1,
+                metric_options={"pore_include_central": True, "pore_dz": 1.0},
+            )
+            outputs = run_analysis.run_pipeline(cfg)
+            self.assertIn("aqp4_pore", outputs)
+            out_names = {p.name for p in outputs["aqp4_pore"]}
+            for expected in (
+                "aqp4_pore_profiles_per_replica.csv",
+                "aqp4_pore_profiles_average.csv",
+                "aqp4_pore_bottlenecks_timeseries.csv",
+                "aqp4_pore_lining_residues.csv",
+                "aqp4_pore_summary.csv",
+                "aqp4_pore_metadata.json",
+                "aqp4_pore_profile_multipanel.jpg",
+                "aqp4_pore_profile_interactive.html",
+                "aqp4_pore_bottleneck_multipanel.jpg",
+                "aqp4_pore_bottleneck_interactive.html",
+                "aqp4_pore_hydration_multipanel.jpg",
+                "aqp4_pore_hydration_interactive.html",
+            ):
+                self.assertIn(expected, out_names)
+
+            qc_json = json.loads((top / "analysis" / "qc_report" / "qc_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(qc_json["overall_status"], "PASS", f"Unexpected AQP4 QC: {qc_json['checks']}")
+            checks_by_key = {(c["metric"], c["check"], c["replica"]): c for c in qc_json["checks"]}
+            self.assertEqual(checks_by_key[("aqp4_pore", "aqp4_arR_radius", "sys1")]["status"], "PASS")
+            self.assertEqual(checks_by_key[("aqp4_pore", "aqp4_pore_hydration", "sys1")]["status"], "PASS")
+            self.assertEqual(checks_by_key[("aqp4_pore", "aqp4_subunit_symmetry", "sys1")]["status"], "PASS")
+            self.assertEqual(checks_by_key[("aqp4_pore", "aqp4_central_pore_plug", "sys1")]["status"], "PASS")
+            # Confirm FABL was skipped and 4 pores were analyzed
+            self.assertIn("n=4 pores", checks_by_key[("aqp4_pore", "aqp4_arR_radius", "sys1")]["value"])
+            # Confirm HTML QC report explicitly badges the metric as AQP4-specific
+            qc_html = (top / "analysis" / "qc_report" / "qc_report.html").read_text(encoding="utf-8")
+            self.assertIn("AQP4-specific", qc_html)
+            # Confirm split open-fraction columns are emitted and sensible (1.0 on open synthetic pore)
+            import pandas as pd
+
+            pore_sum = pd.read_csv(top / "analysis" / "aqp4_pore" / "aqp4_pore_summary.csv")
+            for col in ("arR_open_fraction", "CE_open_fraction", "dual_open_fraction"):
+                self.assertIn(col, pore_sum.columns)
+            mon_sum = pore_sum[pore_sum["series"] == "All water pores"]
+            self.assertGreater(len(mon_sum), 0)
+            self.assertAlmostEqual(float(mon_sum["arR_open_fraction"].iloc[0]), 1.0, places=3)
+            self.assertAlmostEqual(float(mon_sum["CE_open_fraction"].iloc[0]), 1.0, places=3)
+            self.assertAlmostEqual(float(mon_sum["dual_open_fraction"].iloc[0]), 1.0, places=3)
+
+            # Confirm running aqp4_pore on a non-AQP4 protein fails with a clear AQP4-specific message
+            non_aqp = Path(tmp) / "NON_AQP4"
+            (non_aqp / "sys1").mkdir(parents=True)
+            u_bad = mda.Universe.empty(4, n_residues=4, n_segments=1, atom_resindex=np.arange(4), residue_segindex=np.zeros(4, dtype=int), trajectory=True)
+            u_bad.add_TopologyAttr("name", ["CA"] * 4)
+            u_bad.add_TopologyAttr("resname", ["ALA"] * 4)
+            u_bad.add_TopologyAttr("resid", [1, 2, 3, 4])
+            u_bad.add_TopologyAttr("segid", ["PROA"])
+            u_bad.dimensions = np.array([50.0, 50.0, 50.0, 90.0, 90.0, 90.0], dtype=np.float32)
+            u_bad.atoms.positions = np.array([[10, 10, 10], [12, 10, 10], [14, 10, 10], [16, 10, 10]], dtype=np.float32)
+            u_bad.atoms.write(str(non_aqp / "sys1" / "NON_AQP4_center_sys1.gro"))
+            with mda.Writer(str(non_aqp / "sys1" / "NON_AQP4_center_sys1.xtc"), 4) as w_bad:
+                u_bad.trajectory.ts.time = 0.0
+                w_bad.write(u_bad.atoms)
+            cfg_bad = AnalysisConfig(
+                root_dir=non_aqp,
+                output_dir=non_aqp / "analysis",
+                system_name="NON_AQP4",
+                metrics=["aqp4_pore"],
+                skip_plots=True,
+            )
+            with self.assertRaises(ValueError) as bad_ctx:
+                run_analysis.run_pipeline(cfg_bad)
+            self.assertIn("AQP4-specific", str(bad_ctx.exception))
 
 
 if __name__ == "__main__":

@@ -70,3 +70,17 @@ Provides an objective lateral-mixing convergence test for cholesterol/multi-comp
 Decomposes mass-weighted global protein compactness into lateral (membrane-plane) and normal (bilayer-axis) components:
 $$R_{g,xy} = \sqrt{\frac{\sum_i m_i\left[(x_i-x_{\text{cm}})^2+(y_i-y_{\text{cm}})^2\right]}{\sum_i m_i}}, \quad R_{g,z} = \sqrt{\frac{\sum_i m_i(z_i-z_{\text{cm}})^2}{\sum_i m_i}}, \quad R_g = \sqrt{R_{g,xy}^2 + R_{g,z}^2}$$
 For multi-chain complexes, also tracks all pairwise inter-chain COM distances $d_{ab}(t) = \|\mathbf{r}_{\text{cm}}^{(a)}(t) - \mathbf{r}_{\text{cm}}^{(b)}(t)\|$ to detect subunit splaying, dissociation, or asymmetric quaternary collapse.
+
+---
+
+## System-Specific Metrics (Opt-In — Excluded from `--metrics all`)
+
+### 11. `aqp4_pore` — AQP4 Water Channel Pore Profiles, Hydration & Gating (`--metrics aqp4` / `--metrics aqp4_pore`)
+**Scope:** Strictly **AQP4-specific** (auto-detects chains containing canonical human AQP4-M1 `P55087` landmarks and automatically skips non-AQP4 partner chains such as Fab domains; supports `--aqp4-resid-offset -22` for legacy M23 numbering).
+
+Computes frame-by-frame and post-burn-in averaged pore radius profiles $R(z)$ across all 4 monomeric water channels (plus optionally the central 4-fold hydrophobic pore via `--pore-include-central`) using a deterministic, pure-Python HOLE-equivalent spherical-probe solver (Smart et al., *J. Mol. Graph.* 1996; optional external HOLE binary via `--pore-backend hole`):
+$$R(z) = \max_{(x,y)\in\Omega(z)} \min_{i \in \mathcal{A}_{\text{protein}}} \left(\sqrt{(x - x_i)^2 + (y - y_i)^2 + (z - z_i)^2} - r_{\text{vdW},i}\right)$$
+- **Canonical Orientation & Landmarks:** Each monomer's axial coordinate $z$ is centered at its NPA motif Cα midpoint (`Asn97`, `Asn213`, $z = 0$) and auto-oriented so $z < 0$ is **Cytoplasmic** (`His95` / CE pH gate, `[-10.0, -4.5] Å`) and $z > 0$ is **Extracellular** (`ar/R` selectivity filter `Phe77/His201/Ala210/Arg216`, `[+4.5, +10.5] Å`).
+- **van der Waals Radii:** Defaults to HOLE `simple2.rad` (`--pore-vdw-set hole_simple`: C=1.85, O=1.65, N=1.75, S=2.00, H=1.00, P=2.10 Å; optional `bondi` or `--pore-heavy-only`).
+- **Companion Biophysical Observables:** Tracks per-frame bottleneck radii ($R_{\min,\text{core}}$, $R_{\min,\text{ar/R}}$, $R_{\min,\text{NPA}}$, $R_{\min,\text{CE}}$), per-gate open fractions (`arR_open_fraction`, `CE_open_fraction`, `dual_open_fraction` at `--pore-open-threshold`, default `0.80 Å` all-atom / `0.90 Å` heavy-only), canonical sidechain gating distances (`Arg216–His201`, `His95–Ile174`), top pore-lining wall atoms per $z$-bin, and CHAP-inspired single-file water linear density along each monomer's curved centerline ($N_{\text{waters}}$ inside $z \in [-10, +10]\ \text{Å}$).
+- **AQP4 QC Checks:** Validates steady-state `ar/R` radius (`0.60–1.85 Å`, WARN `0.45–2.30 Å`), single-file core non-collapse (`≥ 0.50 Å`, WARN `≥ 0.35 Å`), homotetramer subunit symmetry (`Δr_arR ≤ 0.45 Å`, WARN `≤ 0.70 Å`), single-file hydration (`4.5–10.5` waters/pore), and (when enabled) central 4-fold hydrophobic plug integrity (`≤ 1.30 Å`).

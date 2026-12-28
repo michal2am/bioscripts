@@ -26,6 +26,12 @@ For compact descriptions and equations of every metric, see [METRICS.md](METRICS
 | `lipid_equil` | centered `.xtc` | Annular first-shell lipid counts, per-species composition & enrichment ratio vs. time (lateral mixing convergence detector), and hysteresis-filtered phospholipid & sterol flip-flop counting |
 | `oligomer_geom` | centered `.xtc` | Anisotropic radius of gyration (`Rg_total`, `Rg_xy`, `Rg_z`) and pairwise inter-chain COM distance timelines & stationary matrix |
 
+### System-Specific Metrics (Opt-In — Excluded from `--metrics all`)
+
+| Metric | System Preset | Data Source | What It Checks |
+|---|---|---|---|
+| `aqp4_pore` | `--metrics aqp4` *(AQP4-specific)* | centered `.xtc` | Pure-Python HOLE-equivalent pore radius profiles $R(z)$ across all 4 monomeric water channels (plus optional `--pore-include-central` 4-fold plug), ar/R (`F77/H201/A210/R216`), NPA (`N97/N213`, $z=0$), and cytoplasmic pH-gate (`H95/I174`) bottlenecks, single-file pore hydration profiles, pore-lining residue occupancies, and homotetramer pore symmetry QC (optional `--pore-backend hole` for external HOLE binary) |
+
 ### Executive Dashboard (Automatic)
 - `qc_report` — aggregates every metric's Pass/Warn/Fail checks into `qc_report/qc_report.html`, `qc_report.md`, `qc_checks.csv`, and `qc_report.json`.
 
@@ -81,8 +87,12 @@ uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics t
 # 3. Tier 2 extended membrane & convergence QC (density_z, order_params, lipid_equil, oligomer_geom):
 uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics tier2 --burn-in-ns 100
 
-# 4. Run ALL Tier 1 + Tier 2 QC metrics together (default --metrics all):
+# 4. Run ALL universal Tier 1 + Tier 2 QC metrics together (default --metrics all):
 uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --burn-in-ns 100 --target-temp 310
+
+# 5. Run AQP4-specific water-channel pore profile analysis (or combine with universal QC):
+uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics aqp4_pore --burn-in-ns 100 --pore-stride 10
+uv run ~/repos/bioscripts/silico_lab_PWR/md_analysis/run_analysis.py --metrics all aqp4 --burn-in-ns 100 --target-temp 310
 ```
 
 ### Existing conda / virtualenv
@@ -122,7 +132,7 @@ python run_analysis.py --metrics edr_audit rmsd rmsf pbc_mindist membrane_qc \
 
 ## Extending With Tier 2 or System-Specific Metrics
 
-1. Subclass `BaseMetric` in `md_analysis/metrics/<my_metric>.py` (`requires_trajectory = True/False`, optional `add_cli_arguments` and `evaluate_qc` hooks).
+1. Subclass `BaseMetric` in `md_analysis/metrics/<my_metric>.py` (`requires_trajectory = True/False`, optional `system_specific = "AQP4"` to keep it opt-in outside `--metrics all`, optional `add_cli_arguments` and `evaluate_qc` hooks).
 2. Reuse `md_analysis.plotting.common` for multi-panel series, multi-observable grids, or heatmaps.
 3. Register it in `md_analysis/metrics/__init__.py` via `register_metric(...)`.
 

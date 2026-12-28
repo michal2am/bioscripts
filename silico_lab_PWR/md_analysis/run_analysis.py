@@ -45,7 +45,10 @@ from md_analysis.metrics import (
     get_all_metric_classes,
     get_metric_class,
     list_metrics,
+    list_metrics_by_system,
     list_metrics_by_tier,
+    list_system_presets,
+    list_universal_metrics,
 )
 from md_analysis.metrics.base import MetricResult
 from md_analysis.qc import STATUS_ORDER
@@ -56,7 +59,6 @@ logger = logging.getLogger("md_analysis")
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser including arguments registered by every metric."""
-    available_metrics = list_metrics()
     parser = argparse.ArgumentParser(
         prog="run_analysis.py",
         description=(
@@ -131,13 +133,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     metric_group = parser.add_argument_group("Metric selection, burn-in & trajectory slicing")
+    universal_metrics = list_universal_metrics()
+    sys_presets = list_system_presets()
+    sys_metrics = [m for m in list_metrics() if m not in universal_metrics]
+    preset_hint = (
+        f", system presets ({', '.join(sys_presets)})" if sys_presets else ""
+    )
+    sys_metric_hint = (
+        f" System-specific (opt-in): {', '.join(sys_metrics)}." if sys_metrics else ""
+    )
     metric_group.add_argument(
         "--metrics",
         nargs="+",
         default=["all"],
         help=(
-            "Metrics or presets to compute: 'all', 'tier1', 'tier2', or any subset of: "
-            f"{', '.join(available_metrics)}."
+            f"Metrics or presets to compute: 'all' (universal tier1+tier2), 'tier1', 'tier2'{preset_hint}, "
+            f"or any subset of: {', '.join(universal_metrics)}.{sys_metric_hint}"
         ),
     )
     metric_group.add_argument(
@@ -250,10 +261,23 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[AnalysisConfig, arg
     args = parser.parse_args(argv)
 
     if args.list_metrics:
-        print("Registered metrics:")
-        for name, cls in sorted(get_all_metric_classes().items(), key=lambda kv: (kv[1].tier, kv[0])):
+        all_classes = get_all_metric_classes()
+        universal = [
+            (n, c) for n, c in all_classes.items() if getattr(c, "system_specific", None) is None
+        ]
+        sys_spec = [
+            (n, c) for n, c in all_classes.items() if getattr(c, "system_specific", None) is not None
+        ]
+        print("Universal QC metrics (included in --metrics all):")
+        for name, cls in sorted(universal, key=lambda kv: (kv[1].tier, kv[0])):
             mode = "edr/log" if not cls.requires_trajectory else "trajectory"
             print(f"  - {name:14s} [tier{cls.tier} | {mode:10s}] : {cls.description}")
+        if sys_spec:
+            print("\nSystem-specific metrics (opt-in via --metrics <name> or --metrics <system>):")
+            for name, cls in sorted(sys_spec, key=lambda kv: (str(kv[1].system_specific), kv[0])):
+                mode = "edr/log" if not cls.requires_trajectory else "trajectory"
+                tag = f"{cls.system_specific}-specific"
+                print(f"  - {name:14s} [{tag} | {mode:10s}] : {cls.description}")
         raise SystemExit(0)
 
     root_dir, output_dir = resolve_workspace_paths(
@@ -262,15 +286,18 @@ def parse_config(argv: Sequence[str] | None = None) -> tuple[AnalysisConfig, arg
         sys_prefix=args.sys_prefix,
     )
 
+    system_presets = set(list_system_presets())
     selected_metrics: list[str] = []
     for token in args.metrics:
         low = token.lower()
         if low == "all":
-            expanded = list_metrics()
+            expanded = list_universal_metrics()
         elif low == "tier1":
             expanded = list_metrics_by_tier(1)
         elif low == "tier2":
             expanded = list_metrics_by_tier(2)
+        elif low in system_presets:
+            expanded = list_metrics_by_system(low)
         else:
             expanded = [low]
         for m_name in expanded:
